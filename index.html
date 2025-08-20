@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>Словарик — мини-игра</title>
+<style>
+  :root{
+    --bg:#0f1115; --fg:#e7e9ee; --muted:#9aa3b2; --accent:#2ecc71; --danger:#e74c3c; --card:#171a21;
+    --cell:#1e2430; --cell-border:#2b3240; --key:#202635; --key-hover:#2a3245; --key-active:#2ecc71;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--fg); font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif;
+    min-height:100dvh; display:flex; flex-direction:column;
+  }
+  header{padding:16px 20px; text-align:center; font-weight:700; letter-spacing:.5px}
+  .game{
+    flex:1; display:flex; flex-direction:column; align-items:center; gap:16px; padding:10px 14px 120px; /* место под клаву */
+    max-width:680px; margin:0 auto; width:100%;
+  }
+  .hint{
+    width:100%; background:var(--card); border:1px solid #222836; border-radius:14px;
+    padding:14px 16px; line-height:1.35; color:var(--muted); text-align:center;
+  }
+  .grid{
+    display:grid; gap:10px; margin-top:8px;
+    grid-template-columns: repeat(auto-fit, minmax(54px,1fr));
+    width:min(520px, 100%);
+  }
+  .cell{
+    aspect-ratio:1/1; border-radius:12px; background:var(--cell); border:1px solid var(--cell-border);
+    display:flex; align-items:center; justify-content:center; font-size:clamp(20px,6vw,28px); font-weight:800; text-transform:uppercase;
+    transition:transform .08s ease, background .15s ease, border-color .15s ease;
+    user-select:none;
+  }
+  .cell.filled{ border-color:#3b465c; }
+  .cell.correct{ background:#203a2a; border-color:#2ecc71; }
+  .row{ display:flex; gap:8px; justify-content:center; }
+  .kbd{
+    position:fixed; left:0; right:0; bottom:0; padding:12px 10px calc(env(safe-area-inset-bottom) + 12px);
+    background:linear-gradient(180deg, rgba(15,17,21,0) 0%, rgba(15,17,21,.85) 10%, rgba(15,17,21,.98) 100%);
+    backdrop-filter: blur(6px);
+  }
+  .key{
+    background:var(--key); color:var(--fg); border:none; border-radius:10px; padding:14px 10px; min-width:34px;
+    font-weight:700; text-transform:uppercase; cursor:pointer; outline:none; transition:transform .04s ease, background .15s ease, opacity .15s ease;
+    user-select:none;
+  }
+  .key:hover{ background:var(--key-hover); }
+  .key:active{ transform:translateY(1px); }
+  .key.big{ min-width:64px; }
+  .key.ok{ background:var(--accent); color:#0b120d; }
+  .key.del{ background:#2a2f3f; }
+  .status{ height:22px; font-size:14px; color:var(--muted); text-align:center; }
+  .next{
+    display:none; align-items:center; gap:8px; background:var(--accent); color:#0b120d; border:none; font-weight:800;
+    padding:12px 16px; border-radius:12px; cursor:pointer; margin-top:4px;
+  }
+  .next.show{ display:inline-flex; }
+  /* Конфетти */
+  .confetti{
+    position:fixed; inset:0; pointer-events:none; overflow:hidden;
+  }
+  .piece{
+    position:absolute; width:10px; height:16px; border-radius:2px;
+    animation: fall 1200ms cubic-bezier(.2,.7,.3,1) forwards, spin 1200ms linear forwards;
+  }
+  @keyframes fall{
+    0%{ transform: translate(var(--x,0), -10vh) rotate(0deg); opacity:0;}
+    10%{opacity:1;}
+    100%{ transform: translate(var(--x,0), 100vh) rotate(360deg); opacity:0;}
+  }
+  @keyframes spin{
+    from{ transform: rotateY(0deg); }
+    to{ transform: rotateY(360deg); }
+  }
+  .footer{
+    text-align:center; color:#65708a; font-size:12px; padding:8px 0 96px;
+  }
+</style>
+</head>
+<body>
+  <header>Словарик</header>
+
+  <main class="game">
+    <div id="hint" class="hint">Подсказка появится здесь</div>
+    <div id="grid" class="grid" aria-label="буквы ответа"></div>
+    <div id="status" class="status"></div>
+    <button id="nextBtn" class="next" title="Следующий уровень">→ Следующий уровень</button>
+    <div class="footer" id="progress"></div>
+  </main>
+
+  <!-- Экранная клавиатура -->
+  <div class="kbd" role="group" aria-label="Экранная клавиатура">
+    <div class="row" id="row1"></div>
+    <div class="row" id="row2"></div>
+    <div class="row" id="row3"></div>
+  </div>
+
+  <!-- Контейнер конфетти -->
+  <div id="confetti" class="confetti" aria-hidden="true"></div>
+
+<script>
+/* ===== Уровни (редактируй здесь) ===== */
+const LEVELS = [
+  { hint: 'Это жёлтое, похоже на арбуз — но не арбуз.', answer: 'дыня' },
+  { hint: 'Белое, пушистое, падает зимой.', answer: 'снег' },
+  { hint: 'Ночник в небе, бывает круглым.', answer: 'луна' },
+  { hint: 'Дом для книг.', answer: 'полка' },
+  { hint: 'Громкий помощник будильника.', answer: 'петух' },
+];
+
+/* ===== Состояние ===== */
+const state = {
+  level: Number(localStorage.getItem('sv_level') || 0),
+  cells: [],
+  pos: 0,
+  locked: false,
+};
+
+const el = {
+  hint: document.getElementById('hint'),
+  grid: document.getElementById('grid'),
+  status: document.getElementById('status'),
+  next: document.getElementById('nextBtn'),
+  confetti: document.getElementById('confetti'),
+  progress: document.getElementById('progress'),
+  rows: [document.getElementById('row1'), document.getElementById('row2'), document.getElementById('row3')]
+};
+
+/* ===== Клавиатура (русская) ===== */
+const ROWS = [
+  'й ц у к е н г ш щ з х'.split(' '),
+  'ф ы в а п р о л д ж э'.split(' '),
+  ['ё','я','ч','с','м','и','т','ь','б','ю']
+];
+function buildKeyboard(){
+  el.rows.forEach(r=>r.innerHTML='');
+  ROWS[0].forEach(k=>el.rows[0].appendChild(key(k)));
+  ROWS[1].forEach(k=>el.rows[1].appendChild(key(k)));
+  // Третья строка с DEL и OK
+  const left = document.createElement('button');
+  left.className='key big del'; left.textContent='⌫';
+  left.onclick=onDel;
+  el.rows[2].appendChild(left);
+  ROWS[2].forEach(k=>el.rows[2].appendChild(key(k)));
+  const enter = document.createElement('button');
+  enter.className='key big ok'; enter.textContent='OK';
+  enter.onclick=onEnter;
+  el.rows[2].appendChild(enter);
+}
+function key(letter){
+  const b=document.createElement('button');
+  b.className='key';
+  b.textContent=letter;
+  b.onclick=()=>onKey(letter);
+  return b;
+}
+
+/* ===== Инициализация уровня ===== */
+function initLevel(){
+  const L = LEVELS[state.level % LEVELS.length];
+  el.hint.textContent = L.hint;
+  el.progress.textContent = `Уровень ${state.level+1} из ${LEVELS.length}`;
+  el.status.textContent = '';
+  el.next.classList.remove('show');
+  state.locked = false;
+
+  const len = norm(L.answer).length;
+  el.grid.style.gridTemplateColumns = `repeat(${len}, minmax(54px,1fr))`;
+  el.grid.innerHTML = '';
+  state.cells = [];
+  state.pos = 0;
+
+  for(let i=0;i<len;i++){
+    const c = document.createElement('div');
+    c.className='cell';
+    c.setAttribute('aria-label','пустая ячейка');
+    el.grid.appendChild(c);
+    state.cells.push(c);
+  }
+}
+
+/* ===== Ввод ===== */
+function onKey(letter){
+  if(state.locked) return;
+  letter = letter.toLowerCase();
+  if(state.pos >= state.cells.length) return;
+  state.cells[state.pos].textContent = letter;
+  state.cells[state.pos].classList.add('filled');
+  state.pos++;
+}
+function onDel(){
+  if(state.locked) return;
+  if(state.pos <= 0) return;
+  state.pos--;
+  state.cells[state.pos].textContent = '';
+  state.cells[state.pos].classList.remove('filled');
+}
+function onEnter(){
+  if(state.locked) return;
+  if(!isFilled()){
+    flash('Заполни все буквы');
+    return;
+  }
+  const guess = state.cells.map(c=>c.textContent).join('');
+  const ans = LEVELS[state.level % LEVELS.length].answer;
+  if(norm(guess) === norm(ans)){
+    winAnimation();
+    el.status.textContent = 'Верно!';
+    el.next.classList.add('show');
+    state.locked = true;
+    // Подсветить правильно
+    state.cells.forEach(c=>c.classList.add('correct'));
+  } else {
+    shake();
+    el.status.textContent = 'Не то слово, попробуй ещё.';
+  }
+}
+
+/* ===== Эффекты ===== */
+function shake(){
+  el.grid.style.transition='transform 60ms';
+  el.grid.style.transform='translateX(-6px)';
+  setTimeout(()=>el.grid.style.transform='translateX(6px)',60);
+  setTimeout(()=>el.grid.style.transform='translateX(0)',120);
+}
+function flash(text){
+  el.status.textContent = text;
+}
+function winAnimation(){
+  // простой конфетти без библиотек
+  el.confetti.innerHTML = '';
+  const colors = ['#2ecc71','#f1c40f','#e74c3c','#3498db','#9b59b6','#1abc9c'];
+  const pieces = 140;
+  const W = window.innerWidth;
+  for(let i=0;i<pieces;i++){
+    const p = document.createElement('div');
+    p.className='piece';
+    const x = Math.random()*W;
+    p.style.left = x+'px';
+    p.style.top = '-12vh';
+    p.style.background = colors[Math.floor(Math.random()*colors.length)];
+    p.style.setProperty('--x', (Math.random()*40-20)+'vw');
+    p.style.animationDuration = (900 + Math.random()*700)+'ms';
+    el.confetti.appendChild(p);
+    setTimeout(()=>p.remove(), 1600);
+  }
+}
+
+/* ===== Навигация между уровнями ===== */
+el.next.addEventListener('click', ()=>{
+  state.level++;
+  localStorage.setItem('sv_level', String(state.level));
+  initLevel();
+});
+
+/* ===== Клавиатура физическая (если есть) ===== */
+window.addEventListener('keydown', (e)=>{
+  if(state.locked && e.key.toLowerCase()!=='enter') return;
+  const k = e.key.toLowerCase();
+  if(k==='enter'){ onEnter(); return; }
+  if(k==='backspace'){ onDel(); return; }
+  // русские буквы + ё
+  if(/[а-яё]/.test(k) && k.length===1){
+    onKey(k);
+  }
+});
+
+/* ===== Вспомогательное ===== */
+function norm(s){
+  return s.toLowerCase()
+          .replaceAll('ё','е')
+          .replace(/[^а-я]/g,''); // только буквы
+}
+function isFilled(){
+  return state.cells.every(c=>c.textContent && c.textContent.length>0);
+}
+
+/* Старт */
+buildKeyboard();
+initLevel();
+</script>
+</body>
+</html>
